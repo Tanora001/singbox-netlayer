@@ -1,0 +1,93 @@
+{
+  "_comment": "参考片段：make-config.ps1 会自动生成同样的结构。手动改配置时可直接复制其中一段。",
+  "anytls": {
+    "type": "anytls",
+    "tag": "proxy",
+    "server": "YOUR_SERVER_HOST",
+    "server_port": 8443,
+    "password": "YOUR_PASSWORD",
+    "tls": {
+      "enabled": true,
+      "server_name": "YOUR_SNI",
+      "insecure": false,
+      "utls": {
+        "enabled": true,
+        "fingerprint": "chrome"
+      }
+    }
+  },
+  "hysteria2": {
+    "type": "hysteria2",
+    "tag": "proxy",
+    "server": "YOUR_SERVER_HOST",
+    "server_port": 8443,
+    "password": "YOUR_PASSWORD",
+    "tls": {
+      "enabled": true,
+      "server_name": "YOUR_SNI",
+      "insecure": false
+    }
+  },
+  "vless-reality": {
+    "type": "vless",
+    "tag": "proxy",
+    "server": "YOUR_SERVER_HOST",
+    "server_port": 443,
+    "uuid": "YOUR_UUID",
+    "flow": "xtls-rprx-vision",
+    "tls": {
+      "enabled": true,
+      "server_name": "YOUR_SNI",
+      "utls": {
+        "enabled": true,
+        "fingerprint": "chrome"
+      },
+      "reality": {
+        "enabled": true,
+        "public_key": "YOUR_REALITY_PUBLIC_KEY",
+        "short_id": "YOUR_SHORT_ID"
+      }
+    }
+  },
+  "trojan": {
+    "type": "trojan",
+    "tag": "proxy",
+    "server": "YOUR_SERVER_HOST",
+    "server_port": 443,
+    "password": "YOUR_PASSWORD",
+    "tls": {
+      "enabled": true,
+      "server_name": "YOUR_SNI",
+      "insecure": false
+    }
+  },
+  "shadowsocks": {
+    "type": "shadowsocks",
+    "tag": "proxy",
+    "server": "YOUR_SERVER_HOST",
+    "server_port": 8388,
+    "method": "aes-256-gcm",
+    "password": "YOUR_PASSWORD"
+  },
+  "socks-local": {
+    "type": "socks",
+    "tag": "proxy",
+    "server": "127.0.0.1",
+    "server_port": 7897,
+    "version": "5"
+  },
+  "http-local": {
+    "type": "http",
+    "tag": "proxy",
+    "server": "127.0.0.1",
+    "server_port": 7890
+  },
+  "urltest": {
+    "type": "urltest",
+    "tag": "auto",
+    "outbounds": ["proxy", "proxy-backup"],
+    "url": "https://www.gstatic.com/generate_204",
+    "interval": "3m",
+    "tolerance": 5
+  }
+}

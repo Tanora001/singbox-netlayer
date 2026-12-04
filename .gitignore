@@ -1,0 +1,18 @@
+# 运行时生成的文件（不要提交）
+config/config.json
+config/*.local.json
+config/backups/
+rulesets/*.srs
+logs/
+*.log
+
+# 离线安装包
+offline/
+*.zip
+*.tar.gz
+
+# 编辑器
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
