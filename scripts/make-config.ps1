@@ -5,10 +5,19 @@
 .DESCRIPTION
   读取 config\base.json 作为骨架，按你提供的协议/服务器信息生成出站，并把代理服务器 IP
   写进 route_exclude_address（否则 sing-box 拨号自己的节点会再次进入 TUN，形成环路）。
+
+  默认开启两项对 DPI 有实际意义的客户端硬化：
+    - tls.record_fragment = true   把 TLS ClientHello 拆成多个 TCP 段（抗按 SNI 匹配的简单 DPI）
+    - uTLS 指纹（anytls / vless）  让握手特征接近真浏览器
+  可用 -Fragment false / -Fingerprint '' 关掉。这两项只影响「你发出去的握手长什么样」，
+  不改变你连代理节点这个事实，详见 docs\抗DPI.md。
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File .\scripts\make-config.ps1
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File .\scripts\make-config.ps1 -Protocol socks -Server 127.0.0.1 -Port 7897 -Mode whitelist
+.EXAMPLE
+  # 校园网：把学校认证门户/内网网段放直连，避免登录页被 TUN 接管
+  powershell -ExecutionPolicy Bypass -File .\scripts\make-config.ps1 -CampusExclude "10.0.0.0/8,202.115.0.0/16,portal.example.edu.cn"
 #>
 param(
     [ValidateSet('anytls', 'hysteria2', 'vless', 'trojan', 'shadowsocks', 'socks', 'http')]
@@ -28,10 +37,22 @@ param(
     [ValidateSet('whitelist', 'geoip')]
     [string]$Mode = 'whitelist',
     [int]$MixedPort = 1082,
+    # --- 抗 DPI 硬化 ---
+    [object]$Fragment = $true,          # TLS 记录分片；-Fragment false 可关（-File 调用接受字符串）
+    [string]$Fingerprint = 'chrome',    # uTLS 指纹；空字符串关闭（只对 anytls/vless 生效）
+    [string]$ObfsPassword = '',          # hysteria2 的 salamander 混淆密码（需服务端开启）
+    # --- 校园网共存 ---
+    [string[]]$CampusExclude = @(),      # 额外直连的 IP/CIDR/域名解析结果，如认证门户与内网
     [switch]$EnableIPv6,
     [switch]$NoPrompt,
     [string]$Dir = 'C:\ProgramData\netlayer'
 )
+
+# 用 -File 调脚本时所有参数都是字符串（-Fragment false 传进来是 "False"），这里统一转布尔
+if ($Fragment -is [string]) { $Fragment = $Fragment.Trim() -notin @('false', '0', 'no', '') }
+$Fragment = [bool]$Fragment
+# 关指纹：-Fingerprint none（空字符串在 -File 调用里会被参数解析吃掉，所以给个显式名字）
+if ($Fingerprint -in @('none', 'off', '-')) { $Fingerprint = '' }
 
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
@@ -78,13 +99,24 @@ $Port = Read-PortIfZero $Port '端口' $defaultPort
 
 switch ($Protocol) {
     'anytls'       { $Password = Read-IfEmpty $Password '密码'; $Sni = Read-IfEmpty $Sni 'TLS server_name(SNI)' $Server }
-    'hysteria2'    { $Password = Read-IfEmpty $Password '密码'; $Sni = Read-IfEmpty $Sni 'TLS server_name(SNI)' $Server }
+    'hysteria2'    { $Password = Read-IfEmpty $Password '密码'; $Sni = Read-IfEmpty $Sni 'TLS server_name(SNI)' $Server
+                     if (-not $ObfsPassword -and -not $NoPrompt) {
+                         $o = Read-Host 'salamander 混淆密码（服务端没开就直接回车）'
+                         if ($o) { $ObfsPassword = $o }
+                     } }
     'vless'        { $Uuid = Read-IfEmpty $Uuid 'UUID'; $Sni = Read-IfEmpty $Sni 'TLS server_name(SNI)' $Server
                      $RealityPublicKey = Read-IfEmpty $RealityPublicKey 'REALITY public_key（没有就直接回车）' '(none)' }
     'trojan'       { $Password = Read-IfEmpty $Password '密码'; $Sni = Read-IfEmpty $Sni 'TLS server_name(SNI)' $Server }
     'shadowsocks'  { $Password = Read-IfEmpty $Password '密码'; $Method = Read-IfEmpty $Method '加密方式' 'aes-256-gcm' }
     'socks'        { }
     'http'         { }
+}
+
+# REALITY 公钥在 sing-box 里是 URL-safe base64（- _ ，不带 =）。粘贴成标准 base64 会被拒绝。
+if ($RealityPublicKey -and $RealityPublicKey -ne '(none)' -and ($RealityPublicKey -match '[+/=]')) {
+    Write-Host '警告: REALITY public_key 是标准 base64，sing-box 要 URL-safe 形式，正在自动转换' -ForegroundColor Yellow
+    $RealityPublicKey = $RealityPublicKey.Replace('+', '-').Replace('/', '_').TrimEnd('=')
+    Write-Host "      转换后: $RealityPublicKey" -ForegroundColor Yellow
 }
 
 $hasBackup = $false
@@ -122,33 +154,45 @@ function Resolve-Addresses([string]$hostOrIp) {
     return ,$list
 }
 
+# TLS 出站的公共部分：记录分片 + 可选 uTLS。
+# 1.13.12 实测：record_fragment 在 anytls/hysteria2/trojan/vless 上都可用；
+#               uTLS 只给 anytls/vless 用（hysteria2 是 QUIC，trojan 用 Go 原生 TLS）。
+function New-Tls([bool]$withUtls) {
+    $t = [ordered]@{ enabled = $true; server_name = $Sni; insecure = $false }
+    if ($Fragment) { $t.record_fragment = $true }
+    if ($withUtls -and $Fingerprint) {
+        $t.utls = [ordered]@{ enabled = $true; fingerprint = $Fingerprint }
+    }
+    return $t
+}
+
 function New-Outbound([string]$tag) {
     $ob = [ordered]@{ type = $Protocol; tag = $tag; server = $Server; server_port = $Port }
     switch ($Protocol) {
         'anytls' {
             $ob.password = $Password
-            $ob.tls = [ordered]@{ enabled = $true; server_name = $Sni; insecure = $false
-                                  utls = [ordered]@{ enabled = $true; fingerprint = 'chrome' } }
+            $ob.tls = New-Tls $true
         }
         'hysteria2' {
             $ob.password = $Password
-            $ob.tls = [ordered]@{ enabled = $true; server_name = $Sni; insecure = $false }
+            $ob.tls = New-Tls $false
+            $ob.up_mbps = 50
+            $ob.down_mbps = 200
+            if ($ObfsPassword) { $ob.obfs = [ordered]@{ type = 'salamander'; password = $ObfsPassword } }
         }
         'vless' {
             $ob.uuid = $Uuid
             if ($RealityPublicKey -and $RealityPublicKey -ne '(none)') {
                 $ob.flow = 'xtls-rprx-vision'
-                $ob.tls = [ordered]@{ enabled = $true; server_name = $Sni
-                                      utls = [ordered]@{ enabled = $true; fingerprint = 'chrome' }
-                                      reality = [ordered]@{ enabled = $true; public_key = $RealityPublicKey; short_id = $RealityShortId } }
+                $ob.tls = New-Tls $true
+                $ob.tls.reality = [ordered]@{ enabled = $true; public_key = $RealityPublicKey; short_id = $RealityShortId }
             } else {
-                $ob.tls = [ordered]@{ enabled = $true; server_name = $Sni
-                                      utls = [ordered]@{ enabled = $true; fingerprint = 'chrome' } }
+                $ob.tls = New-Tls $true
             }
         }
         'trojan' {
             $ob.password = $Password
-            $ob.tls = [ordered]@{ enabled = $true; server_name = $Sni; insecure = $false }
+            $ob.tls = New-Tls $false
         }
         'shadowsocks' { $ob.method = $Method; $ob.password = $Password }
         'socks' { $ob.version = '5' }
@@ -188,6 +232,17 @@ $exclude = New-Object System.Collections.Generic.List[string]
 foreach ($a in $cfg.inbounds[0].route_exclude_address) { $exclude.Add($a) }
 foreach ($ip in (Resolve-Addresses $Server)) { if (-not $exclude.Contains($ip)) { $exclude.Add($ip) } }
 if ($hasBackup) { foreach ($ip in (Resolve-Addresses $BackupServer)) { if (-not $exclude.Contains($ip)) { $exclude.Add($ip) } } }
+
+# 校园网共存：认证门户/内网直连，否则 TUN 会把登录页也接管走。
+# 支持 "10.0.0.0/8,202.115.0.0/16,portal.example.edu.cn" 这种逗号串，也支持 -CampusExclude a,b 的数组写法。
+foreach ($c in $CampusExclude) {
+    foreach ($part in ($c -split ',')) {
+        $p = $part.Trim()
+        if (-not $p) { continue }
+        $items = if ($p -match '/') { @($p) } else { Resolve-Addresses $p }
+        foreach ($it in $items) { if (-not $exclude.Contains($it)) { $exclude.Add($it) } }
+    }
+}
 
 if ($EnableIPv6) {
     $cfg.inbounds[0].address = @('172.19.0.1/30', 'fdfe:dcba:9876::1/126')
@@ -246,7 +301,15 @@ Write-Host "已生成: $outFile" -ForegroundColor Green
 Write-Host "        $repoCopy" -ForegroundColor DarkGray
 Write-Host "协议: $Protocol   节点: ${Server}:$Port   主备: $(if ($hasBackup) { '有（urltest auto）' } else { '无' })"
 Write-Host "模式: $(if ($Mode -eq 'geoip') { '黑名单（geoip-cn 排除）' } else { '白名单（cn-whitelist 排除，fail-closed）' })"
+$hardening = @()
+if ($Fragment) { $hardening += 'TLS 记录分片' }
+if ($Fingerprint -and $Protocol -in @('anytls', 'vless')) { $hardening += "uTLS=$Fingerprint" }
+if ($ObfsPassword) { $hardening += 'salamander 混淆' }
+if ($Protocol -in @('vless', 'trojan') ) { $hardening += 'multiplex 可用（默认未开）' }
+Write-Host "抗 DPI: $(if ($hardening.Count) { $hardening -join '、' } else { '无' })"
 Write-Host "排除表: $($cfg.inbounds[0].route_exclude_address -join ', ')" -ForegroundColor DarkGray
+Write-Host '注意：分片/指纹只能让你发出的握手更不像裸代理，不会隐藏「你在连代理节点」这一事实。' -ForegroundColor DarkYellow
+Write-Host '      详见 docs\抗DPI.md。' -ForegroundColor DarkYellow
 
 # ---------- 预检 ----------
 $sb = Join-Path $Dir 'bin\sing-box.exe'

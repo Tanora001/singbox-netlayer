@@ -1,5 +1,14 @@
 {
-  "_comment": "参考片段：make-config.ps1 会自动生成同样的结构。手动改配置时可直接复制其中一段。",
+  "_comment": "参考片段：make-config.ps1 会自动生成同样的结构，手动改配置时可复制其中一段。字段均实测于 sing-box 1.13.12（Windows amd64）。",
+  "_anti-dpi": {
+    "tls.record_fragment": "把 TLS ClientHello 拆成多个 TCP 段，针对「按 SNI/证书字段做字符串匹配」的简单 DPI。anytls / hysteria2 / trojan / vless 均可用。",
+    "tls.utls.fingerprint": "让握手特征接近指定浏览器（chrome / firefox / safari / ios / android ...）。anytls、vless 有效；hysteria2 是 QUIC、trojan 用 Go 原生 TLS，不要加。",
+    "tls.fragment / fragment_fallback_delay": "旧式分片写法，仍被接受，但优先用 record_fragment。",
+    "reality": "VLESS+REALITY 是目前性价比最高的抗主动探测方案，但需要服务端配置；public_key 必须是 URL-safe base64（用 - 和 _，不带 =）。",
+    "hysteria2.obfs": "salamander 混淆对 UDP 流量做一层随机化，需要服务端同样开启；不加密，只是打乱特征。",
+    "multiplex": "vless / trojan 支持；anytls 不支持（会报 json: unknown field）。多路复用会改变流量形态，是否更隐蔽取决于对方 DPI，需实测。",
+    "cannot": "以上都改变不了「你在持续连接同一个境外 IP:端口」这个事实，也挡不住基于包长/时序/连接行为的统计识别。"
+  },
   "anytls": {
     "type": "anytls",
     "tag": "proxy",
@@ -10,6 +19,7 @@
       "enabled": true,
       "server_name": "YOUR_SNI",
       "insecure": false,
+      "record_fragment": true,
       "utls": {
         "enabled": true,
         "fingerprint": "chrome"
@@ -22,10 +32,17 @@
     "server": "YOUR_SERVER_HOST",
     "server_port": 8443,
     "password": "YOUR_PASSWORD",
+    "up_mbps": 50,
+    "down_mbps": 200,
+    "obfs": {
+      "type": "salamander",
+      "password": "YOUR_OBFS_PASSWORD"
+    },
     "tls": {
       "enabled": true,
       "server_name": "YOUR_SNI",
-      "insecure": false
+      "insecure": false,
+      "record_fragment": true
     }
   },
   "vless-reality": {
@@ -38,13 +55,14 @@
     "tls": {
       "enabled": true,
       "server_name": "YOUR_SNI",
+      "record_fragment": true,
       "utls": {
         "enabled": true,
         "fingerprint": "chrome"
       },
       "reality": {
         "enabled": true,
-        "public_key": "YOUR_REALITY_PUBLIC_KEY",
+        "public_key": "YOUR_REALITY_PUBLIC_KEY_URLSAFE_BASE64",
         "short_id": "YOUR_SHORT_ID"
       }
     }
@@ -58,7 +76,8 @@
     "tls": {
       "enabled": true,
       "server_name": "YOUR_SNI",
-      "insecure": false
+      "insecure": false,
+      "record_fragment": true
     }
   },
   "shadowsocks": {
